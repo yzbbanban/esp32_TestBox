@@ -4,7 +4,7 @@ import json
 import os
 from machine import Pin, SPI
 import dht
-import ssd1306
+import st7789
 import config
 from umqtt.simple import MQTTClient
 import ntptime
@@ -14,8 +14,19 @@ import neopixel  # 新增：引入 RGB 彩灯控制库
 # 1. 硬件初始化区域
 # ==========================================
 dht_sensor = dht.DHT11(Pin(4))
-spi = SPI(1, baudrate=8000000, sck=Pin(12), mosi=Pin(11))
-oled = ssd1306.SSD1306_SPI(128, 64, spi, Pin(9), Pin(10), Pin(8))
+
+# SPI 彩屏初始化 (沿用原接线: SCL=12, SDA=11, DC=9, RST=10, CS=8)
+# GMT020-02-8P: 2.0寸 IPS 彩屏，分辨率 240x320，驱动芯片 ST7789
+spi = SPI(1, baudrate=20000000, polarity=0, phase=0, sck=Pin(12), mosi=Pin(11))
+tft = st7789.ST7789(
+    spi,
+    dc=Pin(9, Pin.OUT),
+    rst=Pin(10, Pin.OUT),
+    cs=Pin(8, Pin.OUT),
+    width=240,
+    height=320,
+    rotation=0,  # 0: 竖屏(240x320); 若需倒置可改为 2
+)
 
 # 新增：初始化板载 RGB 彩灯
 # 注意：ESP32-S3 的板载灯引脚通常是 48 或 38，如果不亮可以把 48 改成 38 试试
@@ -30,6 +41,57 @@ def set_led_color(r, g, b):
     """设置 RGB 灯的颜色，参数范围 0-255 (建议调低点防刺眼)"""
     np[0] = (r, g, b)
     np.write()
+
+
+def draw_boot_screen(status_text):
+    """开机/联网等待画面"""
+    tft.fill(st7789.DARK_BG)
+    tft.fill_rect(0, 0, 240, 42, st7789.BLUE)
+    tft.text_scaled("ESP32 MONITOR", 16, 13, st7789.WHITE, scale=2)
+    tft.text_scaled(status_text, 16, 140, st7789.YELLOW, scale=2)
+    tft.show()
+
+
+def draw_dashboard(time_str, t, h, current_state, ip):
+    """绘制 240x320 彩色温湿度监控仪表盘"""
+    tft.fill(st7789.DARK_BG)
+
+    # 1. 顶部状态与时间栏
+    header_color = st7789.RED if current_state != "NORMAL" else st7789.BLUE
+    tft.fill_rect(0, 0, 240, 44, header_color)
+    tft.text_scaled(f"TIME {time_str}", 16, 14, st7789.WHITE, scale=2)
+
+    # 2. 温度卡片
+    tft.fill_rect(12, 56, 216, 86, st7789.CARD_BG)
+    tft.rect(12, 56, 216, 86, st7789.RED if current_state == "TEMP_ALARM" else st7789.BLUE)
+    tft.text_scaled("TEMP", 22, 64, st7789.GRAY, scale=2)
+    tft.text(f"({sys_config['t_min']}~{sys_config['t_max']}C)", 100, 68, st7789.GRAY)
+    temp_color = st7789.RED if current_state == "TEMP_ALARM" else st7789.ORANGE
+    tft.text_scaled(f"{t} C", 44, 96, temp_color, scale=3)
+
+    # 3. 湿度卡片
+    tft.fill_rect(12, 154, 216, 86, st7789.CARD_BG)
+    tft.rect(12, 154, 216, 86, st7789.RED if current_state == "HUM_ALARM" else st7789.CYAN)
+    tft.text_scaled("HUMI", 22, 162, st7789.GRAY, scale=2)
+    tft.text(f"({sys_config['h_min']}~{sys_config['h_max']}%)", 100, 166, st7789.GRAY)
+    hum_color = st7789.RED if current_state == "HUM_ALARM" else st7789.CYAN
+    tft.text_scaled(f"{h} %", 44, 194, hum_color, scale=3)
+
+    # 4. 底部告警/网络状态卡片
+    if current_state == "TEMP_ALARM":
+        tft.fill_rect(12, 252, 216, 54, st7789.RED)
+        tft.text_scaled("WARN: TEMP!", 32, 264, st7789.WHITE, scale=2)
+        tft.text(f"IP: {ip}", 56, 290, st7789.WHITE)
+    elif current_state == "HUM_ALARM":
+        tft.fill_rect(12, 252, 216, 54, st7789.RED)
+        tft.text_scaled("WARN: HUMI!", 32, 264, st7789.WHITE, scale=2)
+        tft.text(f"IP: {ip}", 56, 290, st7789.WHITE)
+    else:
+        tft.fill_rect(12, 252, 216, 54, st7789.CARD_BG)
+        tft.text_scaled("STATUS: OK", 40, 262, st7789.GREEN, scale=2)
+        tft.text(f"IP: {ip}", 56, 288, st7789.GRAY)
+
+    tft.show()
 
 
 def load_config():
@@ -81,9 +143,7 @@ def connect_wifi():
     wlan = network.WLAN(network.STA_IF)
     wlan.active(True)
     if not wlan.isconnected():
-        oled.fill(0)
-        oled.text("Connecting WiFi...", 0, 25, 1)
-        oled.show()
+        draw_boot_screen("Connecting...")
         wlan.connect(config.WIFI_SSID, config.WIFI_PASS)
         while not wlan.isconnected():
             time.sleep(0.5)
@@ -146,7 +206,7 @@ def main():
                 current_state = "HUM_ALARM"
 
             # ==============================
-            # 新增：根据状态改变 LED 颜色
+            # 根据状态改变 LED 颜色
             # ==============================
             if current_state != "NORMAL":
                 set_led_color(50, 0, 0)  # 报警状态：红色 (亮度 50)
@@ -156,18 +216,8 @@ def main():
             t_now = time.localtime(time.time() + 8 * 3600)
             time_str = "{:02d}:{:02d}:{:02d}".format(t_now[3], t_now[4], t_now[5])
 
-            oled.fill(0)
-            oled.text(f"Time: {time_str}", 0, 0, 1)
-            oled.text(f"Temp: {t} C", 0, 18, 1)
-            oled.text(f"Hum:  {h} %", 0, 34, 1)
-
-            if current_state == "TEMP_ALARM":
-                oled.text("WARN: TEMP!", 0, 52, 1)
-            elif current_state == "HUM_ALARM":
-                oled.text("WARN: HUM!", 0, 52, 1)
-            else:
-                oled.text(ip, 4, 52, 1)
-            oled.show()
+            # 刷新 ST7789 240x320 彩屏仪表盘
+            draw_dashboard(time_str, t, h, current_state, ip)
 
             now = time.time()
             if (now - last_report_time >= 10) or (current_state != last_alarm_state):
