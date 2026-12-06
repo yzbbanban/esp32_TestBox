@@ -1,7 +1,7 @@
 # config.template.py - 配置文件模版（提交到 Git）
 WIFI_SSID = "chuachua"
 WIFI_PASS = "19910429"
-MQTT_BROKER = "192.168.188.44"
+MQTT_BROKER = "192.168.188.46"
 MQTT_PORT = 1883
 MQTT_CLIENT_ID = "esp32_smart_box"
 DEFAULT_CONFIG = {

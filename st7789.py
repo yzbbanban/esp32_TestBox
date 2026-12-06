@@ -5,8 +5,7 @@ import framebuf
 class ST7789(framebuf.FrameBuffer):
     """
     ST7789 240x320 RGB565 彩屏 MicroPython 纯 Python 驱动
-    基于内置 framebuf，完美兼容 .fill() / .text() / .rect() / .fill_rect() / .show()
-    并支持放大倍数绘制文字 text_scaled()
+    基于内置 framebuf，支持全屏/局部无闪烁刷新、放大字号文本与基础矢量绘图
     """
 
     def __init__(self, spi, dc, rst, cs=None, width=240, height=320, rotation=0, invert=True):
@@ -95,23 +94,59 @@ class ST7789(framebuf.FrameBuffer):
         self._write(0x2B, bytearray([y0 >> 8, y0 & 0xFF, y1 >> 8, y1 & 0xFF]))  # RASET
 
     def show(self):
-        """将显存刷新到屏幕 (分块发送以避免 ESP32 SPI DMA 单次传输上限问题)"""
-        self.set_window(0, 0, self.width - 1, self.height - 1)
+        """将全屏显存分块刷新到屏幕"""
+        self.show_region(0, 0, self.width, self.height)
+
+    def show_region(self, x, y, w, h):
+        """
+        局部区域刷新（仅向屏幕发送变化区域的显存，消除整屏闪烁并提速）
+        """
+        if x < 0:
+            w += x
+            x = 0
+        if y < 0:
+            h += y
+            y = 0
+        if x + w > self.width:
+            w = self.width - x
+        if y + h > self.height:
+            h = self.height - y
+        if w <= 0 or h <= 0:
+            return
+
+        self.set_window(x, y, x + w - 1, y + h - 1)
         if self.cs is not None:
             self.cs.value(0)
         self.dc.value(0)
         self.spi.write(b'\x2c')  # RAMWR
         self.dc.value(1)
 
-        # 每次发送 16KB，避免单次发送 153.6KB 触发 ESP32 底层 SPI 缓冲区截断
         mv = memoryview(self.buf)
-        chunk_size = 16384
-        total = len(self.buf)
-        for i in range(0, total, chunk_size):
-            self.spi.write(mv[i:i + chunk_size])
+        row_bytes = self.width * 2
+
+        if x == 0 and w == self.width:
+            # 整行连续内存，直接按 16KB 分块高速发送
+            start = y * row_bytes
+            end = (y + h) * row_bytes
+            chunk_size = 16384
+            for i in range(start, end, chunk_size):
+                self.spi.write(mv[i:min(i + chunk_size, end)])
+        else:
+            # 非整宽区域按行切片发送
+            x_offset = x * 2
+            span = w * 2
+            for row in range(y, y + h):
+                base = row * row_bytes + x_offset
+                self.spi.write(mv[base:base + span])
 
         if self.cs is not None:
             self.cs.value(1)
+
+    def fill_circle(self, x0, y0, r, color):
+        """绘制实心圆（用于状态指示灯）"""
+        for dy in range(-r, r + 1):
+            dx = int((r * r - dy * dy) ** 0.5)
+            self.hline(x0 - dx, y0 + dy, dx * 2 + 1, color)
 
     def text_scaled(self, s, x, y, color, bg=None, scale=2):
         """
@@ -145,15 +180,20 @@ def color565(r, g, b):
     return ((c & 0xFF) << 8) | (c >> 8)
 
 
-# 常用颜色常量
-BLACK   = color565(0, 0, 0)
-WHITE   = color565(255, 255, 255)
-RED     = color565(255, 50, 50)
-GREEN   = color565(40, 220, 80)
-BLUE    = color565(40, 140, 255)
-CYAN    = color565(0, 220, 220)
-YELLOW  = color565(255, 215, 0)
-ORANGE  = color565(255, 140, 0)
-GRAY    = color565(130, 130, 130)
-DARK_BG = color565(18, 24, 38)
-CARD_BG = color565(32, 42, 64)
+# 常用颜色常量 (深蓝暗黑 IoT 科技风配色)
+BLACK       = color565(0, 0, 0)
+WHITE       = color565(245, 248, 255)
+RED         = color565(255, 72, 88)
+DARK_RED    = color565(92, 22, 32)
+GREEN       = color565(46, 213, 115)
+DARK_GREEN  = color565(18, 72, 46)
+BLUE        = color565(46, 134, 255)
+CYAN        = color565(0, 210, 225)
+YELLOW      = color565(255, 200, 45)
+ORANGE      = color565(255, 148, 52)
+GRAY        = color565(140, 156, 180)
+DARK_GRAY   = color565(64, 78, 102)
+DARK_BG     = color565(11, 18, 32)
+CARD_BG     = color565(22, 32, 52)
+HEADER_BG   = color565(18, 42, 78)
+GRID_LINE   = color565(38, 52, 78)
