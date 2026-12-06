@@ -47,9 +47,6 @@ def build_broker_config():
             }
         },
         "sys_interval": 10,
-        "topic-check": {
-            "enabled": False,
-        },
     }
     if MQTT_USER and MQTT_PASS:
         from pwdlib import PasswordHash
@@ -59,15 +56,16 @@ def build_broker_config():
         pwd_hash = PasswordHash((Argon2Hasher(),)).hash(MQTT_PASS)
         with open(passwd_path, "w", encoding="utf-8") as f:
             f.write(f"{MQTT_USER}:{pwd_hash}\n")
-        cfg["auth"] = {
-            "allow-anonymous": False,
-            "password-file": passwd_path,
-            "plugins": ["auth_file"],
+        cfg["plugins"] = {
+            "amqtt.plugins.authentication.FileAuthPlugin": {
+                "password_file": passwd_path,
+            }
         }
     else:
-        cfg["auth"] = {
-            "allow-anonymous": True,
-            "password-file": None,
+        cfg["plugins"] = {
+            "amqtt.plugins.authentication.AnonymousAuthPlugin": {
+                "allow_anonymous": True,
+            }
         }
     return cfg
 
@@ -738,13 +736,13 @@ async def main():
     auth_mode = f"已开启密码鉴权 (用户: {MQTT_USER})" if (MQTT_USER and MQTT_PASS) else "匿名模式 (本地开发)"
     print(f"🚀 内置 MQTT Broker 已启动: mqtt://0.0.0.0:{MQTT_PORT} [{auth_mode}]")
 
-    # 2. 启动内部 MQTT Bridge 客户端
+    # 2. 启动内部 MQTT Bridge 客户端（强制使用 MQTT 3.1.1 / version=4 兼容 amqtt）
     mqtt_client = MQTTClient("esp32_testbox_unified_server")
     if MQTT_USER and MQTT_PASS:
         mqtt_client.set_auth_credentials(MQTT_USER, MQTT_PASS)
     mqtt_client.on_connect = on_mqtt_connect
     mqtt_client.on_message = on_mqtt_message
-    await mqtt_client.connect("127.0.0.1", port=MQTT_PORT)
+    await mqtt_client.connect("127.0.0.1", port=MQTT_PORT, version=4)
 
     # 3. 局域网模式下启动 UDP 自动发现服务 (18830)
     if not CLOUD_MODE:

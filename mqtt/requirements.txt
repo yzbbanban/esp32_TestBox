@@ -1,0 +1,4 @@
+amqtt>=0.11.0
+gmqtt>=0.7.0
+websockets>=14.0
+pwdlib[argon2]>=0.2.0
